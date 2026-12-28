@@ -56,3 +56,6 @@ Run `npm test` for automated tests. This is not production authentication; the s
 ## Rebuild as your own portfolio project
 
 Start a **new React project** and recreate the interface incrementally rather than copying the whole prototype. Use synthetic application data and a made-up CV in screenshots and a public repository. Keep real backup/CVs outside the repo and excluded by .gitignore. Be honest about which code you wrote yourself. Start with job parser, controlled application form, template preview and local tracker, then build Node API endpoints as your Node learning progresses. The separate day-by-day learning guide has milestones and tests.
+
+## Private hosted mode
+See CLOUD_DEPLOYMENT.md for the authenticated Render + Supabase deployment. Never expose local mode publicly.

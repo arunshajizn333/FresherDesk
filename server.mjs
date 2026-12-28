@@ -3,11 +3,15 @@ import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
 import { resolve, dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { cloudConfig, makeCloudGuard, makeCloudStore } from './cloud.mjs';
 import { MAX_PDF, emailOk, defaultProfile, defaultTemplates, validateDraft, cleanInput, fingerprint, gmailTransport, mailOptions } from './mail.mjs';
 const ROOT=dirname(fileURLToPath(import.meta.url));
+const cloud=cloudConfig();
+const cloudStore=cloud?makeCloudStore(cloud):null;
+const cloudGuard=cloud?makeCloudGuard(cloud):null;
 const dataDir=process.env.CAREER_DATA_DIR||join(ROOT,'data');
 const stateFile=join(dataDir,'career.json');
-const port=Number(process.env.PORT||4173), host='127.0.0.1';
+const port=Number(process.env.PORT||4173), host=cloud?'0.0.0.0':'127.0.0.1';
 const now=()=>new Date().toISOString();
 const day=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const uid=()=>randomUUID();
@@ -23,14 +27,15 @@ function profileData(p){
 }
 export async function seedState(){return {version:1,profile:clone(defaultProfile),applications:[],leads:[],cvs:[],templates:clone(defaultTemplates),daily:{},goals:[],draft:clone(draftDefaults),attempts:[]}}
 let state;
-await mkdir(dataDir,{recursive:true,mode:0o700});
+if(!cloud)await mkdir(dataDir,{recursive:true,mode:0o700});
 let serial=Promise.resolve();
-const withLock=fn=>{let run=serial.then(fn,fn);serial=run.catch(()=>{});return run};
-async function save(){const temp=stateFile+'.'+uid()+'.tmp';await writeFile(temp,JSON.stringify(state,null,2),{mode:0o600});await rename(temp,stateFile)}
-try{state=JSON.parse(await readFile(stateFile,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e;state=await seedState();await save()}
+const withLock=fn=>{const wrapped=async()=>{if(!cloudStore)return fn();const latest=await cloudStore.load();if(!latest)throw Error('Cloud database state is unavailable.');state=latest;const snapshot=clone(state);try{return await fn()}catch(e){state=snapshot;throw e}};let run=serial.then(wrapped,wrapped);serial=run.catch(()=>{});return run};
+async function save(){if(cloudStore)return cloudStore.save(state);const temp=stateFile+'.'+uid()+'.tmp';await writeFile(temp,JSON.stringify(state,null,2),{mode:0o600});await rename(temp,stateFile)}
+if(cloudStore)state=await cloudStore.initialize(await seedState());
+else try{state=JSON.parse(await readFile(stateFile,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e;state=await seedState();await save()}
 let connection=null;
 let token=uid();
-function metadata(){return {profile:state.profile,applications:state.applications,leads:state.leads,cvs:state.cvs.map(({data,...rest})=>rest),templates:state.templates,daily:state.daily,goals:state.goals||[],draft:state.draft,attempts:state.attempts.map(({fingerprint,...rest})=>rest),connected:!!connection,connectedEmail:connection?.email||'',csrf:token}}
+function metadata(){return {cloudMode:!!cloud,profile:state.profile,applications:state.applications,leads:state.leads,cvs:state.cvs.map(({data,...rest})=>rest),templates:state.templates,daily:state.daily,goals:state.goals||[],draft:state.draft,attempts:state.attempts.map(({fingerprint,...rest})=>rest),connected:!!connection,connectedEmail:connection?.email||'',csrf:token}}
 const response=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(JSON.stringify(data))};
 const error=(res,status,message)=>response(res,status,{error:message});
 async function body(req){let n=0,parts=[];for await(const b of req){n+=b.length;if(n>MAX_BODY)throw new Error('Request exceeds 30 MB.');parts.push(b)}try{return JSON.parse(Buffer.concat(parts).toString('utf8')||'{}')}catch{throw new Error('Invalid JSON.')}}
@@ -86,13 +91,14 @@ async function aiDraft(b){
 async function api(req,res,path){
  if(req.method==='GET'){
   if(path==='/api/state')return response(res,200,metadata());
-  if(path==='/api/models'){try{const r=await fetch('http://127.0.0.1:11434/api/tags',{signal:AbortSignal.timeout(2000)});if(!r.ok)throw Error();const j=await r.json();return response(res,200,{available:true,models:(j.models||[]).map(x=>x.name).filter(x=>typeof x==='string')})}catch{return response(res,200,{available:false,models:[]})}}
+  if(path==='/api/models'){if(cloud)return response(res,200,{available:false,models:[]});try{const r=await fetch('http://127.0.0.1:11434/api/tags',{signal:AbortSignal.timeout(2000)});if(!r.ok)throw Error();const j=await r.json();return response(res,200,{available:true,models:(j.models||[]).map(x=>x.name).filter(x=>typeof x==='string')})}catch{return response(res,200,{available:false,models:[]})}}
   if(path==='/api/backup'){res.writeHead(200,{'Content-Type':'application/json','Content-Disposition':'attachment; filename="career-desk-backup.json"','Cache-Control':'no-store'});return res.end(JSON.stringify(state,null,2))}
   if(path.startsWith('/api/cvs/')){const cv=state.cvs.find(x=>x.id===path.slice(9));if(!cv)return error(res,404,'CV not found.');res.writeHead(200,{'Content-Type':'application/pdf','Cache-Control':'no-store','Content-Disposition':`attachment; filename="${cv.name.replace(/[^\x20-\x7e]/g,'_')}"`,'X-Content-Type-Options':'nosniff'});return res.end(Buffer.from(cv.data,'base64'))}
   return error(res,404,'Unknown API route.');
  }
  if(req.method!=='POST'||req.headers['x-career-csrf']!==token||!String(req.headers['content-type']).startsWith('application/json'))return error(res,403,'Only an authenticated local app request may make changes.');
  const b=await body(req);
+ if(cloud&&['/api/connect','/api/send','/api/ai-draft'].includes(path))return error(res,403,'Direct Gmail SMTP and local Ollama are not available in hosted mode. Use the template preview and Gmail manually.');
  if(path==='/api/ai-draft')return response(res,200,{intro:await aiDraft(b)});
  if(path==='/api/connect'){
   const em=cleanInput(String(b.email||''),250), pass=String(b.appPassword||'').replace(/\s/g,'');
@@ -154,9 +160,10 @@ async function api(req,res,path){
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};
 const server=http.createServer(async(req,res)=>{
  try{
-  if(!checkRequest(req))return error(res,403,'This private app is only available on your own computer.');
   const pathname=new URL(req.url,'http://127.0.0.1:'+port).pathname;
-  if(pathname.startsWith('/api/'))return await api(req,res,pathname);
+  if(cloud&&req.method==='GET'&&pathname==='/healthz')return response(res,200,{ok:true});
+  if(cloud){if(!cloudGuard(req,res))return;}else if(!checkRequest(req))return error(res,403,'This private app is only available on your own computer.');
+  if(pathname.startsWith('/api/'))return cloudStore&&req.method==='GET'?await withLock(()=>api(req,res,pathname)):await api(req,res,pathname);
   if(req.method!=='GET'&&req.method!=='HEAD')return error(res,405,'Read only.');
   const dist=join(ROOT,'dist');let target=resolve(dist,'.'+pathname);
   if(!target.startsWith(dist+sep)&&target!==dist)return error(res,403,'Invalid path.');
@@ -165,5 +172,6 @@ const server=http.createServer(async(req,res)=>{
   const data=await readFile(target);res.writeHead(200,{'Content-Type':mime[extname(target)]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"});res.end(req.method==='HEAD'?undefined:data);
  }catch(e){if(!res.headersSent)error(res,400,e instanceof Error?e.message:'Request failed.');else res.end()}
 });
-server.listen(port,host,()=>console.log('Career Desk: http://127.0.0.1:'+port+' (private local access only)'));
+server.listen(port,host,()=>console.log(cloud?'FresherDesk cloud mode: private authenticated HTTPS via reverse proxy':'Career Desk: http://127.0.0.1:'+port+' (private local access only)'));
+
 
