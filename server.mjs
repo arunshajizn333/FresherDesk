@@ -35,7 +35,7 @@ if(cloudStore)state=await cloudStore.initialize(await seedState());
 else try{state=JSON.parse(await readFile(stateFile,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e;state=await seedState();await save()}
 let connection=null;
 let token=uid();
-function metadata(){return {cloudMode:!!cloud,profile:state.profile,applications:state.applications,leads:state.leads,cvs:state.cvs.map(({data,...rest})=>rest),templates:state.templates,daily:state.daily,goals:state.goals||[],draft:state.draft,attempts:state.attempts.map(({fingerprint,...rest})=>rest),connected:!!connection,connectedEmail:connection?.email||'',csrf:token}}
+function metadata(){return {cloudMode:!!cloud,sessionLogin:!!cloud?.loginEmail,profile:state.profile,applications:state.applications,leads:state.leads,cvs:state.cvs.map(({data,...rest})=>rest),templates:state.templates,daily:state.daily,goals:state.goals||[],draft:state.draft,attempts:state.attempts.map(({fingerprint,...rest})=>rest),connected:!!connection,connectedEmail:connection?.email||'',csrf:token}}
 const response=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(JSON.stringify(data))};
 const error=(res,status,message)=>response(res,status,{error:message});
 async function body(req){let n=0,parts=[];for await(const b of req){n+=b.length;if(n>MAX_BODY)throw new Error('Request exceeds 30 MB.');parts.push(b)}try{return JSON.parse(Buffer.concat(parts).toString('utf8')||'{}')}catch{throw new Error('Invalid JSON.')}}
@@ -162,7 +162,7 @@ const server=http.createServer(async(req,res)=>{
  try{
   const pathname=new URL(req.url,'http://127.0.0.1:'+port).pathname;
   if(cloud&&req.method==='GET'&&pathname==='/healthz')return response(res,200,{ok:true});
-  if(cloud){if(!cloudGuard(req,res))return;}else if(!checkRequest(req))return error(res,403,'This private app is only available on your own computer.');
+  if(cloud){if(!(await cloudGuard(req,res,pathname)))return;}else if(!checkRequest(req))return error(res,403,'This private app is only available on your own computer.');
   if(pathname.startsWith('/api/'))return cloudStore&&req.method==='GET'?await withLock(()=>api(req,res,pathname)):await api(req,res,pathname);
   if(req.method!=='GET'&&req.method!=='HEAD')return error(res,405,'Read only.');
   const dist=join(ROOT,'dist');let target=resolve(dist,'.'+pathname);

@@ -17,3 +17,8 @@ Provider references:
 - https://supabase.com/pricing
 - https://supabase.com/docs/guides/api/api-keys
 
+
+## Optional email-and-password login with remembered sessions
+To replace the HTTP Basic Auth dialog, keep the existing randomly generated 24+ character `APP_PASSWORD` secret unchanged as the server-side cookie signing secret. Set `APP_LOGIN_EMAIL` to your email address and `APP_LOGIN_PASSWORD` to a unique password (a long generated password is recommended); set both together in Render Environment and redeploy. Never commit these values. When neither is configured, the old Basic Auth gate remains enabled. Once both are configured, Basic Auth is no longer accepted and the public HTTPS site shows a normal sign-in form.
+
+The Remember me checkbox keeps the HTTPS-only, HttpOnly session cookie for up to 30 days on the same browser; otherwise the browser session expires within 12 hours. Sign out clears the cookie. Changing the login credentials or original signing secret invalidates old sessions. The server limits login attempts and continues to reject unauthenticated API, CV and backup access. Test from a private window before sharing the link; do not share login credentials or make the personal database public.
