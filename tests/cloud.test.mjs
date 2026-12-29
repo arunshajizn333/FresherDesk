@@ -56,9 +56,11 @@ test('email/password login issues persistent secure cookies and protects every p
  for(const path of ['/api/state','/api/cvs/demo','/api/backup'])assert.equal((await request(path)).status,401);
  const headers={origin:ec.origin,'content-type':'application/x-www-form-urlencoded'};
  assert.equal((await request('/login','POST',{...headers,origin:'https://other.example'},'email=a&password=b')).status,403);
+ assert.equal((await request('/login','POST',{...headers,origin:'null','sec-fetch-site':'cross-site','sec-fetch-mode':'navigate'},'email=a&password=b')).status,403);
+ assert.equal((await request('/login','POST',{...headers,origin:'null','sec-fetch-site':'same-origin','sec-fetch-mode':'navigate'},'email=a&password=b')).status,401);
  const wrong=await request('/login','POST',headers,'email=candidate@example.test&password=wrong');assert.equal(wrong.status,401);
  const form=new URLSearchParams({email:'candidate@example.test',password:'sample-test-passphrase',remember:'yes'}).toString();
- const success=await request('/login','POST',headers,form);assert.equal(success.status,303);assert.equal(success.headers.Location,'/');
+ const success=await request('/login','POST',{...headers,origin:'null','sec-fetch-site':'same-origin','sec-fetch-mode':'navigate'},form);assert.equal(success.status,303);assert.equal(success.headers.Location,'/');
  const cookie=success.headers['Set-Cookie'];for(const flag of ['HttpOnly','Secure','SameSite=Lax','Path=/','Max-Age=2592000'])assert.ok(cookie.includes(flag));
  const saved=cookie.split(';')[0];
  assert.equal((await request('/api/state','GET',{cookie:saved})).allow,true);

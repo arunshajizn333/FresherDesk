@@ -31,7 +31,7 @@ export function cloudConfig(env=process.env) {
 const COOKIE='__Host-fresherdesk_session';
 const SECURE_COOKIE='; Path=/; HttpOnly; Secure; SameSite=Lax';
 const DAY=86_400_000;
-const authHeaders={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+const authHeaders={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin'};
 const loginHtml=(message='')=>`<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · FresherDesk</title><style>*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#15243b;font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px}.card{width:min(100%,420px);background:white;border:1px solid #dce4ed;border-radius:20px;box-shadow:0 16px 44px #10243b14;padding:32px}.logo{font-weight:800;letter-spacing:.04em;color:#2064c8}h1{font-size:27px;margin:16px 0 8px}p{color:#516178;line-height:1.5}label{display:block;margin:18px 0 6px;font-weight:600}input:not([type=checkbox]){width:100%;border:1px solid #a8b6c8;border-radius:9px;font:inherit;padding:12px}.remember{font-weight:400;display:flex;align-items:center;gap:7px}button{width:100%;margin-top:16px;padding:13px;background:#2064c8;color:white;border:0;border-radius:10px;font:600 16px system-ui;cursor:pointer}.error{color:#aa1434}</style></head><body><main class="card"><div class="logo">FRESHERDESK</div><h1>Welcome back</h1><p>Sign in to your private career workspace.</p>${message?`<p class="error" role="alert">${message}</p>`:''}<form method="post" action="/login"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required maxlength="254"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256"><label class="remember"><input type="checkbox" name="remember" value="yes" checked> Keep me signed in for 30 days</label><button type="submit">Sign in</button></form></main></body></html>`;
 function htmlLogin(res,status,message='',extra={}) {
   res.writeHead(status,{...authHeaders,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",...extra});
@@ -54,11 +54,16 @@ function sessionGuard(config, clock) {
   // The single-owner app uses a global attempt cap, so spoofed IP headers cannot bypass it.
   let failures=0,windowStart=clock();
   return async function guard(req,res,path) {
-    if(req.headers.host!==config.host||(req.headers.origin&&req.headers.origin!==config.origin))return blocked(res,403,'Forbidden');
+    const origin=req.headers.origin;
+    const formPost=req.method==='POST'&&(path==='/login'||path==='/logout');
+    // Some browsers send Origin: null for a top-level form navigation. Only accept that
+    // when browser-controlled Fetch Metadata confirms a same-origin navigation.
+    const sameOriginForm=origin===config.origin||((!origin||origin==='null')&&req.headers['sec-fetch-site']==='same-origin'&&req.headers['sec-fetch-mode']==='navigate');
+    if(req.headers.host!==config.host||(formPost?!sameOriginForm:!!origin&&origin!==config.origin))return blocked(res,403,'Forbidden');
     const valid=authenticated(req);
     if(path==='/login'&&req.method==='GET')return valid?redirect(res,'/'):htmlLogin(res,200);
     if(path==='/login'&&req.method==='POST'){
-      if(req.headers.origin!==config.origin||!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))return blocked(res,403,'Forbidden');
+      if(!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))return blocked(res,403,'Forbidden');
       const now=clock();if(now-windowStart>=60_000){windowStart=now;failures=0}
       if(failures>=10)return htmlLogin(res,429,'Too many attempts. Please wait a minute and retry.',{'Retry-After':'60'});
       failures++;let data='',n=0;for await(const b of req){n+=b.length;if(n>4096)return blocked(res,413,'Request too large');data+=b.toString('utf8')}
@@ -69,7 +74,6 @@ function sessionGuard(config, clock) {
       return redirect(res,'/',{'Set-Cookie':COOKIE+'='+token(now+ttl)+SECURE_COOKIE+(remember?'; Max-Age='+Math.floor(ttl/1000):'')});
     }
     if(path==='/logout'&&req.method==='POST'){
-      if(req.headers.origin!==config.origin)return blocked(res,403,'Forbidden');
       return redirect(res,'/login',{'Set-Cookie':COOKIE+'='+SECURE_COOKIE+'; Max-Age=0'});
     }
     if(path==='/login'||path==='/logout')return blocked(res,405,'Method not allowed');
