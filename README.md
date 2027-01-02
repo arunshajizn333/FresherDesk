@@ -1,5 +1,7 @@
 # FresherDesk — career workspace prototype
 
+This is actually a product prototype of which i am planning to build fir nourishing my skill.
+
 A private, local-first React + Node.js prototype for job seekers and working developers.
 It is a reference implementation, not a finished multi-user SaaS product. No subscription to ChatGPT is required.
 
